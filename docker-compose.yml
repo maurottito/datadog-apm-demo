@@ -1,0 +1,100 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  Datadog APM Demo — Docker Compose
+#
+#  Services:
+#    datadog-agent  — Datadog Agent v7, receives traces on port 8126
+#    backend        — Flask API (products, slow query, intentional error)
+#    frontend       — Flask gateway that proxies requests to backend
+#
+#  Before running:
+#    cp .env.example .env
+#    # edit .env and set DD_API_KEY to your Datadog API key
+#    docker compose up --build
+# ─────────────────────────────────────────────────────────────────────────────
+
+networks:
+  dd-net:
+    driver: bridge
+
+services:
+
+  # ── Datadog Agent ────────────────────────────────────────────────────────────
+  datadog-agent:
+    image: datadog/agent:7
+    container_name: datadog-agent
+    pid: host                          # required for live process & container metrics
+    environment:
+      DD_API_KEY: "${DD_API_KEY}"
+      DD_SITE: "datadoghq.com"
+      DD_APM_ENABLED: "true"
+      DD_APM_NON_LOCAL_TRAFFIC: "true" # accept traces from other containers
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_LOGS_ENABLED: "true"
+      DD_LOGS_CONFIG_CONTAINER_COLLECT_ALL: "true"
+      DD_CONTAINER_EXCLUDE: "name:datadog-agent"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc/:/host/proc/:ro
+      - /sys/fs/cgroup/:/host/sys/fs/cgroup:ro
+    ports:
+      - "8126:8126"      # APM traces (TCP)
+      - "8125:8125/udp"  # DogStatsD metrics (UDP)
+    networks:
+      - dd-net
+    healthcheck:
+      test: ["CMD", "agent", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Backend service ───────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: backend
+    environment:
+      # ── Unified Service Tags (required for APM Service Map) ──────────────────
+      DD_SERVICE: "backend"
+      DD_ENV: "demo"
+      DD_VERSION: "1.0.0"
+      # ── Agent connection ─────────────────────────────────────────────────────
+      DD_AGENT_HOST: "datadog-agent"
+      DD_TRACE_AGENT_PORT: "8126"
+      # ── Trace settings ───────────────────────────────────────────────────────
+      DD_LOGS_INJECTION: "true"    # injects trace/span IDs into log output
+      DD_TRACE_ENABLED: "true"
+    ports:
+      - "5001:5001"
+    networks:
+      - dd-net
+    depends_on:
+      datadog-agent:
+        condition: service_started
+
+  # ── Frontend service ──────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    environment:
+      # ── Unified Service Tags ─────────────────────────────────────────────────
+      DD_SERVICE: "frontend"
+      DD_ENV: "demo"
+      DD_VERSION: "1.0.0"
+      # ── Agent connection ─────────────────────────────────────────────────────
+      DD_AGENT_HOST: "datadog-agent"
+      DD_TRACE_AGENT_PORT: "8126"
+      # ── Trace settings ───────────────────────────────────────────────────────
+      DD_LOGS_INJECTION: "true"
+      DD_TRACE_ENABLED: "true"
+      # ── Backend URL (Docker service name) ────────────────────────────────────
+      BACKEND_URL: "http://backend:5001"
+    ports:
+      - "5000:5000"
+    networks:
+      - dd-net
+    depends_on:
+      - backend
+      - datadog-agent
